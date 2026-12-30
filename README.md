@@ -6,9 +6,9 @@
 [![Offline](https://img.shields.io/badge/Offline-Local%20%26%20LAN%20Only-0F766E)](#离线隐私与权限说明)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-一款专为横屏牌桌打造的 Android 原生斗地主游戏（Kotlin + Jetpack Compose），支持**离线单机畅玩**、**同一局域网 / 手机热点 2–3 人实时直连对战**，并提供完整的**卸载重装留存与换机迁移**对战数据保存方案。
+一款专为横屏牌桌打造的 Android 原生斗地主游戏（Kotlin + Jetpack Compose），支持**离线单机畅玩**、**单机残局保存与继续**、**同一局域网 / 手机热点 2–3 人实时直连对战**，并提供完整的**卸载重装留存与换机迁移**对战数据保存方案。
 
-**[下载 Android 安装包（APK，约 10.5 MB）](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.0.0/DouDizhu-1.0.0.apk)**
+**[下载 Android 安装包（APK，约 10.5 MB）](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.1.0/DouDizhu-1.1.0.apk)**
 
 支持 Android 7.0 及以上设备，无需登录 GitHub 即可下载。
 
@@ -36,19 +36,26 @@
   - **经典场（普通 AI）**：支持 `HandDecomposer` 拆牌评估、农民配合让牌/喂牌、顶牌防守与炸弹纪律。
   - **大师场（困难 AI）**：额外结合已出牌信息执行记牌与残局控牌决策。
 
-### 2. 横屏牌桌交互与离线视听体验
+### 2. 单机残局保存与继续
+- **自动与手动双存档**：单机对局每次叫分、出牌 / 过牌、加倍流程完成时自动记录残局，切入后台（`onStop`）也会保存当前牌局；离开牌桌时弹出「留在牌桌 / 放弃本局 / 保存并返回」三选对话框。
+- **首页残局横幅**：存在未完成残局时首页展示「未完成残局」卡片，显示场次 · 阶段 · 角色（地主 / 农民）、三方剩牌数、当前倍数与保存时间，支持一键「继续残局」或「放弃」。
+- **防误覆盖提醒**：带残局时开始按钮显示为「新开牌局」，点击会先弹出「覆盖当前残局?」提醒（可改选继续残局或覆盖并新开）；放弃残局同样需要二次确认。
+- **完整还原牌局**：残局持久化到 `files/saved_match.json`（临时文件 + 重命名原子写入），恢复后完整还原三席手牌、底牌、叫分 / 加倍信息、当前回合、桌面上一手牌、炸弹与出牌历史、记牌器开关等，并自动接续 AI 回合；残局严格校验 54 张牌守恒与阶段合法性。
+- **残局随备份迁移**：残局以 `savedMatch` 字段纳入备份快照与 SHA-256 校验，SAF `.json` 导出 / 导入、`DDZ1:` 迁移码与 Android 系统自动备份（`saved_match.json`）均可携带；恢复预览同时展示本机与存档中的残局信息，并兼容不含残局的 v1 旧备份。
+
+### 3. 横屏牌桌交互与离线视听体验
 - `sensorLandscape` 横屏沉浸布局，适配主流手机宽高比，清晰呈现底牌、手牌、出牌区与玩家状态气泡。
 - 支持滑动连续选牌、出牌智能提示、选中牌型实时识别、可切换实时记牌器与报单/报双报警提醒。
 - 内置基于 `AudioTrack` 程序化合成的离线 PCM 音效与可选触感震动反馈，无需额外音频资源依赖。
 
-### 3. 同局域网 / 手机热点 2–3 人实时联机
+### 4. 同局域网 / 手机热点 2–3 人实时联机
 - **零服务器直连**：多台手机连接同一 Wi-Fi 或任意一台开启手机热点即可开房对战，无需互联网、账号或中转服务器。
 - **自动发现与手动直连双通道**：房主建房后通过 UDP 广播（端口 `45889`）被附近设备自动发现，同时支持手动输入房主 IP（TCP 端口 `45888`）直连。
 - **AI 补位与断线接管**：支持 2 人开局自动由 AI 补齐第 3 席，若对局中有玩家掉线自动切换 AI 接管，保证牌局不中断。
 - **视角映射与隐私防透视**：房主端通过 `SeatMapper` 将席位映射为每位玩家自己的本地视角，并仅下发脱敏投影后的快照，绝不暴露其他玩家手牌；客户端内置 `roundId`/`seq` 单调快照校验与 Ping/Pong 心跳保活，牌局结束自动零和结算。
 
-### 4. 三层离线对战数据保存与换机迁移
-确保玩家在**卸载重装**或**更换新手机**时保留完整对战数据（包含欢乐豆余额、总战绩与胜率、地主/农民分项统计、连胜记录、炸弹/春天统计、游戏偏好与最近 100 局对战记录，本地历史文件 `match_history.json` 采用原子写入）：
+### 5. 三层离线对战数据保存与换机迁移
+确保玩家在**卸载重装**或**更换新手机**时保留完整对战数据（包含欢乐豆余额、总战绩与胜率、地主/农民分项统计、连胜记录、炸弹/春天统计、游戏偏好、最近 100 局对战记录与未完成残局，本地历史文件 `match_history.json` 及残局文件 `saved_match.json` 均采用原子写入）：
 1. **Android 系统自动备份与直连换机**：配置 `backup_rules.xml` 与 `data_extraction_rules.xml`，并在战绩与设置变更时调用 `BackupManager.dataChanged()`，支持系统云备份与 `<device-transfer>` 换机迁移。
 2. **文件导出 / 导入与可选自动同步（SAF）**：通过系统文件选择器导出或导入 `.json` 备份文件；绑定持久化授权目标文件后，可在每局结束自动同步更新备份。
 3. **离线迁移码（`DDZ1:`）**：使用纯 Kotlin 实现的规范 JSON + SHA-256 完整性校验 + GZIP + URL-safe Base64 压缩编码为纯文本迁移码，可复制到备忘录或聊天记录，在新机粘贴即可恢复。
@@ -74,11 +81,11 @@
 
 ## 下载与安装
 
-点击 [下载 DouDizhu-1.0.0.apk](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.0.0/DouDizhu-1.0.0.apk)，支持 Android 7.0 / API 24 及以上设备，直接安装即可，下载过程无需登录 GitHub。也可以前往 [v1.0.0 Release 发布页](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/tag/v1.0.0) 下载。  
-如需验证文件完整性，可比对 Release 附带的 [SHA256SUMS.txt](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.0.0/SHA256SUMS.txt)：
+点击 [下载 DouDizhu-1.1.0.apk](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.1.0/DouDizhu-1.1.0.apk)，支持 Android 7.0 / API 24 及以上设备，直接安装即可，下载过程无需登录 GitHub。也可以前往 [v1.1.0 Release 发布页](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/tag/v1.1.0) 下载。  
+如需验证文件完整性，可比对 Release 附带的 [SHA256SUMS.txt](https://github.com/myh1203142548-alt/Android-DouDizhu/releases/download/v1.1.0/SHA256SUMS.txt)：
 
 ```bash
-shasum -a 256 DouDizhu-1.0.0.apk
+shasum -a 256 DouDizhu-1.1.0.apk
 ```
 
 ---
@@ -96,7 +103,7 @@ shasum -a 256 DouDizhu-1.0.0.apk
 │       │   ├── java/com/doudizhu/app/
 │       │   │   ├── MainActivity.kt
 │       │   │   ├── audio/            # SoundEffects（程序化 PCM 音效）
-│       │   │   ├── data/             # StatsRepository, BackupCodec（DDZ1: / JSON + SHA-256）
+│       │   │   ├── data/             # StatsRepository, BackupCodec（DDZ1: / JSON + SHA-256）, SavedMatchModels（残局快照与校验）
 │       │   │   ├── engine/           # Card, HandType, HandEvaluator, HandDecomposer, MoveGenerator, DouDizhuAI
 │       │   │   ├── game/             # GameState, GameViewModel
 │       │   │   ├── lan/              # LanProtocol, LanMatchEngine, LanNetworkUtils,
@@ -105,6 +112,7 @@ shasum -a 256 DouDizhu-1.0.0.apk
 │       │   └── res/                  # 图标、主题、backup_rules.xml、data_extraction_rules.xml
 │       └── test/java/com/doudizhu/app/
 │           ├── data/BackupCodecTest.kt
+│           ├── data/SavedMatchCodecTest.kt
 │           ├── engine/
 │           │   ├── DouDizhuAITest.kt
 │           │   ├── GameLogicTest.kt
@@ -132,7 +140,7 @@ shasum -a 256 DouDizhu-1.0.0.apk
 ### 常用命令
 
 ```bash
-# 运行全部 JVM 单元测试与局域网集成测试（共 26 项）
+# 运行全部 JVM 单元测试与局域网集成测试（共 30 项）
 ./gradlew testDebugUnitTest
 
 # 构建 Debug 安装包

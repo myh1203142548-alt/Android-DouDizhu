@@ -53,7 +53,8 @@ data class RecordedResult(
 data class RestoredData(
     val stats: PlayerStats,
     val settings: GameSettings,
-    val history: List<MatchRecord>
+    val history: List<MatchRecord>,
+    val savedMatch: SavedMatchSnapshot? = null
 )
 
 /**
@@ -65,6 +66,7 @@ class StatsRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val historyFile = File(appContext.filesDir, MATCH_HISTORY_FILE)
+    private val savedMatchFile = File(appContext.filesDir, SAVED_MATCH_FILE)
 
     fun loadStats(): PlayerStats = PlayerStats(
         beans = prefs.getInt(KEY_BEANS, PlayerStats.DEFAULT_BEANS),
@@ -159,10 +161,41 @@ class StatsRepository(context: Context) {
         return updated
     }
 
+    fun loadSavedMatch(): SavedMatchSnapshot? {
+        if (!savedMatchFile.exists()) return null
+        return runCatching {
+            BackupCodec.decodeSavedMatchJson(savedMatchFile.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun saveSavedMatch(snapshot: SavedMatchSnapshot) {
+        runCatching {
+            val json = BackupCodec.encodeSavedMatchJson(snapshot)
+            val tmp = File(appContext.filesDir, "$SAVED_MATCH_FILE.tmp")
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(savedMatchFile)) {
+                savedMatchFile.writeText(json, Charsets.UTF_8)
+                tmp.delete()
+            }
+            notifySystemBackupChanged()
+        }
+    }
+
+    fun clearSavedMatch() {
+        runCatching {
+            val tmp = File(appContext.filesDir, "$SAVED_MATCH_FILE.tmp")
+            if (tmp.exists()) tmp.delete()
+            val existed = savedMatchFile.exists()
+            if (existed) savedMatchFile.delete()
+            if (existed) notifySystemBackupChanged()
+        }
+    }
+
     fun resetStats(): PlayerStats {
         val fresh = PlayerStats()
         saveStats(fresh)
         saveMatchHistory(emptyList())
+        clearSavedMatch()
         notifySystemBackupChanged()
         return fresh
     }
@@ -174,7 +207,8 @@ class StatsRepository(context: Context) {
             exportedAtMs = nowMs,
             stats = loadStats(),
             settings = loadSettings(),
-            matchHistory = loadMatchHistory()
+            matchHistory = loadMatchHistory(),
+            savedMatch = loadSavedMatch()
         )
 
     fun restoreFromSnapshot(snapshot: BackupSnapshot): RestoredData {
@@ -182,11 +216,18 @@ class StatsRepository(context: Context) {
         saveSettings(snapshot.settings)
         val cappedHistory = snapshot.matchHistory.take(BackupCodec.MAX_HISTORY_RECORDS)
         saveMatchHistory(cappedHistory)
+        val cleanSaved = snapshot.savedMatch?.let { SavedMatchValidator.sanitize(it) }
+        if (cleanSaved != null) {
+            saveSavedMatch(cleanSaved)
+        } else {
+            clearSavedMatch()
+        }
         notifySystemBackupChanged()
         return RestoredData(
             stats = snapshot.stats,
             settings = snapshot.settings,
-            history = cappedHistory
+            history = cappedHistory,
+            savedMatch = cleanSaved
         )
     }
 
@@ -277,6 +318,7 @@ class StatsRepository(context: Context) {
 
     companion object {
         const val MATCH_HISTORY_FILE = "match_history.json"
+        const val SAVED_MATCH_FILE = "saved_match.json"
         private const val PREFS_NAME = "doudizhu_offline_prefs"
         private const val KEY_BEANS = "beans"
         private const val KEY_TOTAL_GAMES = "total_games"

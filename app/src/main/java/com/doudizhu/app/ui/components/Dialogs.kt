@@ -51,10 +51,12 @@ import androidx.compose.foundation.clickable
 import com.doudizhu.app.data.GameSettings
 import com.doudizhu.app.data.MatchRecord
 import com.doudizhu.app.data.PlayerStats
+import com.doudizhu.app.data.SavedMatchSnapshot
 import com.doudizhu.app.engine.Role
 import com.doudizhu.app.engine.RoomTier
 import com.doudizhu.app.engine.Seat
 import com.doudizhu.app.game.RoundSettlement
+import com.doudizhu.app.game.SavedMatchPrompt
 import com.doudizhu.app.ui.theme.TableColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -707,6 +709,8 @@ private fun SettingRow(
 @Composable
 fun ExitConfirmDialog(
     onConfirmExit: () -> Unit,
+    onSaveAndExit: () -> Unit = onConfirmExit,
+    onAbandonAndExit: () -> Unit = onConfirmExit,
     onDismiss: () -> Unit,
     isLanMode: Boolean = false,
     isLanHost: Boolean = false
@@ -716,7 +720,7 @@ fun ExitConfirmDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            modifier = Modifier.widthIn(min = 320.dp, max = 400.dp),
+            modifier = Modifier.widthIn(min = 340.dp, max = 440.dp),
             shape = RoundedCornerShape(16.dp),
             color = Color(0xF507231A),
             border = BorderStroke(1.2.dp, TableColors.Gold)
@@ -726,7 +730,7 @@ fun ExitConfirmDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (isLanMode) "退出联机牌局?" else "退出当前牌局?",
+                    text = if (isLanMode) "退出联机牌局?" else "离开当前牌局?",
                     color = TableColors.GoldLight,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
@@ -735,27 +739,144 @@ fun ExitConfirmDialog(
                     text = when {
                         isLanMode && isLanHost -> "房主退出将解散当前联机房间，所有玩家将返回联机大厅。"
                         isLanMode -> "退出后您的座位将由 AI 自动接管，本局不会在您的设备结算。"
-                        else -> "当前牌局尚未结束，返回大厅将不会结算本局欢乐豆。"
+                        else -> "可将当前牌局保存为残局，下次在大厅点击「继续残局」即可接着打；也可以直接放弃本局。"
                     },
                     color = TableColors.TextSecondary,
                     fontSize = 12.5.sp
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLanMode) {
+                        TextButton(onClick = onDismiss) {
+                            Text("继续游戏", color = TableColors.TextPrimary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onConfirmExit,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TableColors.Gold,
+                                contentColor = Color(0xFF1F1400)
+                            )
+                        ) {
+                            Text("确认退出", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        TextButton(onClick = onDismiss) {
+                            Text("留在牌桌", color = TableColors.TextPrimary)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = onAbandonAndExit,
+                            border = BorderStroke(1.dp, Color(0xAAFF8A65)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("放弃本局", color = TableColors.CoralWarn, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onSaveAndExit,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TableColors.Gold,
+                                contentColor = Color(0xFF1F1400)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("保存并返回", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SavedMatchPromptDialog(
+    prompt: SavedMatchPrompt,
+    savedMatch: SavedMatchSnapshot,
+    onResume: () -> Unit,
+    onConfirmOverwrite: () -> Unit,
+    onConfirmDiscard: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isOverwrite = prompt == SavedMatchPrompt.OVERWRITE_FOR_NEW_GAME
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(min = 340.dp, max = 440.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xF507231A),
+            border = BorderStroke(1.2.dp, TableColors.Gold)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (isOverwrite) "覆盖当前残局?" else "放弃当前残局?",
+                    color = TableColors.GoldLight,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isOverwrite) {
+                        "检测到未完成残局（${savedMatch.shortSummary()}）。新开牌局将覆盖该残局进度，是否继续？"
+                    } else {
+                        "确定要放弃未完成残局（${savedMatch.shortSummary()}）吗？放弃后无法恢复，本局不结算欢乐豆。"
+                    },
+                    color = TableColors.TextSecondary,
+                    fontSize = 12.5.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("继续游戏", color = TableColors.TextPrimary)
+                        Text("取消", color = TableColors.TextPrimary)
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = onConfirmExit,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TableColors.Gold,
-                            contentColor = Color(0xFF1F1400)
-                        )
-                    ) {
-                        Text(if (isLanMode) "确认退出" else "返回大厅", fontWeight = FontWeight.Bold)
+                    if (isOverwrite) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = onResume,
+                            border = BorderStroke(1.dp, TableColors.Gold),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("继续残局", color = TableColors.GoldLight, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onConfirmOverwrite,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TableColors.Gold,
+                                contentColor = Color(0xFF1F1400)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("覆盖并新开", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onConfirmDiscard,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TableColors.AlarmRed,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("确认放弃", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

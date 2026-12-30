@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
@@ -32,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,9 +46,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.doudizhu.app.data.PlayerStats
+import com.doudizhu.app.data.SavedMatchSnapshot
 import com.doudizhu.app.engine.Difficulty
+import com.doudizhu.app.engine.Role
 import com.doudizhu.app.engine.RoomTier
 import com.doudizhu.app.game.GameUiState
+import com.doudizhu.app.ui.components.formatBackupTime
 import com.doudizhu.app.ui.theme.TableColors
 
 @Composable
@@ -54,6 +59,8 @@ fun HomeScreen(
     state: GameUiState,
     onSelectRoom: (RoomTier) -> Unit,
     onStartGame: () -> Unit,
+    onResumeSavedMatch: () -> Unit,
+    onRequestDiscardSavedMatch: () -> Unit,
     onOpenLanLobby: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenBackup: () -> Unit,
@@ -199,7 +206,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = if (state.savedMatch != null) 8.dp else 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -213,6 +220,19 @@ fun HomeScreen(
                             .fillMaxHeight()
                     )
                 }
+            }
+
+            // Saved unfinished match banner (single-player)
+            val savedMatch = state.savedMatch
+            if (savedMatch != null) {
+                SavedMatchBanner(
+                    savedMatch = savedMatch,
+                    onResume = onResumeSavedMatch,
+                    onDiscard = onRequestDiscardSavedMatch,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                )
             }
 
             // Bottom stats + Start CTA
@@ -285,7 +305,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "开始牌局",
+                            text = if (state.savedMatch != null) "新开牌局" else "开始牌局",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -325,6 +345,127 @@ fun HomeScreen(
                         contentDescription = "关闭提示",
                         tint = TableColors.TextSecondary,
                         modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedMatchBanner(
+    savedMatch: SavedMatchSnapshot,
+    onResume: () -> Unit,
+    onDiscard: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val roomTitle = RoomTier.fromId(savedMatch.roomTierId).title
+    val roleText = when (savedMatch.humanSeat.role) {
+        Role.LANDLORD -> "地主"
+        Role.FARMER -> "农民"
+        Role.UNDECIDED -> "待定"
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xE00A3528),
+        border = BorderStroke(1.2.dp, TableColors.Gold),
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = Color(0x33E5B94C),
+                    border = BorderStroke(1.dp, Color(0x66FFE28A))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = TableColors.GoldLight,
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .size(18.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "未完成残局",
+                            color = Color(0xFF1F1400),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(TableColors.Gold)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                        Text(
+                            text = "$roomTitle · ${savedMatch.phaseLabel} · $roleText",
+                            color = TableColors.GoldLight,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Text(
+                        text = "剩牌 我${savedMatch.humanSeat.cardIds.size} / 左${savedMatch.leftSeat.cardIds.size} / 右${savedMatch.rightSeat.cardIds.size} · ${savedMatch.currentMultiplier}倍 · ${formatBackupTime(savedMatch.savedAtMs)}",
+                        color = TableColors.TextSecondary,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDiscard,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color(0x88FF8A65)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(
+                        text = "放弃",
+                        color = TableColors.CoralWarn,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Button(
+                    onClick = onResume,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TableColors.Gold,
+                        contentColor = Color(0xFF1F1400)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "继续残局",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }

@@ -22,11 +22,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doudizhu.app.game.GamePhase
 import com.doudizhu.app.game.GameViewModel
 import com.doudizhu.app.game.LanMode
+import com.doudizhu.app.game.SavedMatchPrompt
 import com.doudizhu.app.game.Screen
 import com.doudizhu.app.ui.components.BackupDialog
 import com.doudizhu.app.ui.components.ExitConfirmDialog
 import com.doudizhu.app.ui.components.ImportPreviewDialog
 import com.doudizhu.app.ui.components.RulesDialog
+import com.doudizhu.app.ui.components.SavedMatchPromptDialog
 import com.doudizhu.app.ui.components.SettingsDialog
 import com.doudizhu.app.ui.components.SettlementDialog
 import com.doudizhu.app.ui.components.StatsDialog
@@ -88,7 +90,9 @@ class MainActivity : ComponentActivity() {
                     Screen.HOME -> HomeScreen(
                         state = state,
                         onSelectRoom = viewModel::selectRoom,
-                        onStartGame = { viewModel.startNewMatch() },
+                        onStartGame = { viewModel.requestStartNewMatch() },
+                        onResumeSavedMatch = viewModel::resumeSavedMatch,
+                        onRequestDiscardSavedMatch = viewModel::requestDiscardSavedMatch,
                         onOpenLanLobby = viewModel::openLanLobby,
                         onOpenStats = { viewModel.setStatsDialogVisible(true) },
                         onOpenBackup = { viewModel.setBackupDialogVisible(true) },
@@ -202,6 +206,7 @@ class MainActivity : ComponentActivity() {
                     ImportPreviewDialog(
                         currentStats = state.playerStats,
                         currentHistoryCount = state.matchHistory.size,
+                        currentSavedMatch = state.savedMatch,
                         snapshot = pendingSnapshot,
                         sourceLabel = state.pendingImportSourceLabel ?: "存档",
                         onConfirm = viewModel::confirmPendingImport,
@@ -220,13 +225,32 @@ class MainActivity : ComponentActivity() {
                 if (state.showExitDialog) {
                     ExitConfirmDialog(
                         onConfirmExit = viewModel::exitToHome,
+                        onSaveAndExit = viewModel::saveAndExitToHome,
+                        onAbandonAndExit = viewModel::abandonAndExitToHome,
                         onDismiss = { viewModel.setExitDialogVisible(false) },
                         isLanMode = state.lan.mode != LanMode.NONE,
                         isLanHost = state.lan.mode == LanMode.HOST
                     )
                 }
+
+                val savedForPrompt = state.savedMatch
+                if (state.savedMatchPrompt != SavedMatchPrompt.NONE && savedForPrompt != null) {
+                    SavedMatchPromptDialog(
+                        prompt = state.savedMatchPrompt,
+                        savedMatch = savedForPrompt,
+                        onResume = viewModel::resumeSavedMatch,
+                        onConfirmOverwrite = viewModel::confirmOverwriteAndStartNewMatch,
+                        onConfirmDiscard = viewModel::confirmDiscardSavedMatch,
+                        onDismiss = viewModel::dismissSavedMatchPrompt
+                    )
+                }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.persistActiveMatchIfNeeded()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

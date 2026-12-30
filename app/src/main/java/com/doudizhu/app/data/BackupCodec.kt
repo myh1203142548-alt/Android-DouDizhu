@@ -1,6 +1,10 @@
 package com.doudizhu.app.data
 
+import com.doudizhu.app.engine.HandType
+import com.doudizhu.app.engine.Role
 import com.doudizhu.app.engine.RoomTier
+import com.doudizhu.app.engine.Seat
+import com.doudizhu.app.game.GamePhase
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -28,7 +32,8 @@ data class BackupSnapshot(
     val exportedAtMs: Long,
     val stats: PlayerStats,
     val settings: GameSettings,
-    val matchHistory: List<MatchRecord>
+    val matchHistory: List<MatchRecord>,
+    val savedMatch: SavedMatchSnapshot? = null
 )
 
 sealed interface BackupParseResult {
@@ -73,6 +78,25 @@ object BackupCodec {
                 runCatching { parseMatchRecord(map) }.getOrNull()
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun encodeSavedMatchJson(savedMatch: SavedMatchSnapshot): String {
+        val clean = SavedMatchValidator.sanitize(savedMatch)
+            ?: throw IllegalArgumentException("Invalid saved match state")
+        val sb = StringBuilder(512)
+        appendSavedMatchObject(sb, clean)
+        return sb.toString()
+    }
+
+    fun decodeSavedMatchJson(rawJson: String): SavedMatchSnapshot? {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.toByteArray(Charsets.UTF_8).size > MAX_DECOMPRESSED_BYTES) return null
+        return runCatching {
+            val map = JsonParser(trimmed).parse() as? Map<*, *> ?: return null
+            val parsed = parseSavedMatchObject(map)
+            SavedMatchValidator.sanitize(parsed)
+        }.getOrNull()
     }
 
     fun encodeToJson(snapshot: BackupSnapshot): String {
@@ -232,7 +256,8 @@ object BackupCodec {
             exportedAtMs = snapshot.exportedAtMs.coerceAtLeast(0L),
             stats = cleanStats,
             settings = cleanSettings,
-            matchHistory = cleanHistory
+            matchHistory = cleanHistory,
+            savedMatch = snapshot.savedMatch?.let { SavedMatchValidator.sanitize(it) }
         )
     }
 
@@ -269,6 +294,11 @@ object BackupCodec {
 
         sb.append("\"matchHistory\":")
         appendMatchHistoryArray(sb, snapshot.matchHistory)
+        val savedMatch = snapshot.savedMatch
+        if (savedMatch != null) {
+            sb.append(",\"savedMatch\":")
+            appendSavedMatchObject(sb, savedMatch)
+        }
         sb.append('}')
         return sb.toString()
     }
@@ -333,13 +363,27 @@ object BackupCodec {
             parseMatchRecord(recMap)
         }
 
+        val savedMatchObj = data["savedMatch"]
+        val savedMatch = if (savedMatchObj != null) {
+            val savedMap = savedMatchObj as? Map<*, *>
+                ?: throw IllegalArgumentException("Invalid savedMatch object")
+            val parsed = parseSavedMatchObject(savedMap)
+            if (SavedMatchValidator.sanitize(parsed) == null) {
+                throw IllegalArgumentException("Invalid savedMatch invariants")
+            }
+            parsed
+        } else {
+            null
+        }
+
         return BackupSnapshot(
             schemaVersion = schemaVersion,
             appId = appId,
             exportedAtMs = exportedAtMs,
             stats = stats,
             settings = settings,
-            matchHistory = history
+            matchHistory = history,
+            savedMatch = savedMatch
         )
     }
 
@@ -357,6 +401,179 @@ object BackupCodec {
         beanDelta = requireInt(map, "beanDelta"),
         beansAfter = requireInt(map, "beansAfter")
     )
+
+    private fun appendSavedMatchObject(sb: StringBuilder, sm: SavedMatchSnapshot) {
+        sb.append('{')
+        appendLongField(sb, "savedAtMs", sm.savedAtMs); sb.append(',')
+        appendStringField(sb, "roomTierId", sm.roomTierId); sb.append(',')
+        appendStringField(sb, "phase", sm.phase.name); sb.append(',')
+
+        sb.append("\"seats\":[")
+        sm.seats.forEachIndexed { idx, seat ->
+            if (idx > 0) sb.append(',')
+            sb.append('{')
+            appendStringField(sb, "seat", seat.seat.name); sb.append(',')
+            appendStringField(sb, "name", seat.name); sb.append(',')
+            appendStringField(sb, "role", seat.role.name); sb.append(',')
+            sb.append("\"cardIds\":"); appendIntList(sb, seat.cardIds); sb.append(',')
+            sb.append("\"lastPlayedCardIds\":"); appendIntList(sb, seat.lastPlayedCardIds); sb.append(',')
+            appendNullableStringField(sb, "lastPlayedType", seat.lastPlayedType?.name); sb.append(',')
+            appendNullableLongField(sb, "lastPlayedMainRank", seat.lastPlayedMainRank?.toLong()); sb.append(',')
+            appendLongField(sb, "lastPlayedSeqLen", seat.lastPlayedSeqLen.toLong()); sb.append(',')
+            appendNullableStringField(sb, "statusBubble", seat.statusBubble); sb.append(',')
+            appendLongField(sb, "doubleMultiplier", seat.doubleMultiplier.toLong()); sb.append(',')
+            appendLongField(sb, "beans", seat.beans.toLong()); sb.append(',')
+            appendBooleanField(sb, "isAlarming", seat.isAlarming)
+            sb.append('}')
+        }
+        sb.append("],")
+
+        sb.append("\"bottomCardIds\":"); appendIntList(sb, sm.bottomCardIds); sb.append(',')
+        appendBooleanField(sb, "bottomCardsRevealed", sm.bottomCardsRevealed); sb.append(',')
+        appendStringField(sb, "currentTurn", sm.currentTurn.name); sb.append(',')
+        appendNullableStringField(sb, "landlordSeat", sm.landlordSeat?.name); sb.append(',')
+        appendStringField(sb, "startingBidder", sm.startingBidder.name); sb.append(',')
+        appendLongField(sb, "redealCount", sm.redealCount.toLong()); sb.append(',')
+        appendLongField(sb, "highestBid", sm.highestBid.toLong()); sb.append(',')
+        appendNullableStringField(sb, "highestBidder", sm.highestBidder?.name); sb.append(',')
+        appendLongField(sb, "bidCount", sm.bidCount.toLong()); sb.append(',')
+
+        sb.append("\"doubledSeats\":[")
+        val orderedDoubled = listOf(Seat.BOTTOM, Seat.LEFT, Seat.RIGHT).filter { it in sm.doubledSeats }
+        orderedDoubled.forEachIndexed { idx, seat ->
+            if (idx > 0) sb.append(',')
+            appendJsonString(sb, seat.name)
+        }
+        sb.append("],")
+
+        sb.append("\"lastTablePlayCardIds\":"); appendIntList(sb, sm.lastTablePlayCardIds); sb.append(',')
+        appendNullableStringField(sb, "lastTablePlayType", sm.lastTablePlayType?.name); sb.append(',')
+        appendNullableLongField(sb, "lastTablePlayMainRank", sm.lastTablePlayMainRank?.toLong()); sb.append(',')
+        appendLongField(sb, "lastTablePlaySeqLen", sm.lastTablePlaySeqLen.toLong()); sb.append(',')
+        appendNullableStringField(sb, "lastTablePlaySeat", sm.lastTablePlaySeat?.name); sb.append(',')
+        appendLongField(sb, "bombCount", sm.bombCount.toLong()); sb.append(',')
+        appendLongField(sb, "landlordPlayCount", sm.landlordPlayCount.toLong()); sb.append(',')
+        appendLongField(sb, "farmerPlayCount", sm.farmerPlayCount.toLong()); sb.append(',')
+        sb.append("\"playedHistoryIds\":"); appendIntList(sb, sm.playedHistoryIds); sb.append(',')
+        appendBooleanField(sb, "cardCounterVisible", sm.cardCounterVisible)
+        sb.append('}')
+    }
+
+    private fun parseSavedMatchObject(map: Map<*, *>): SavedMatchSnapshot {
+        val seatsRaw = map["seats"] as? List<*>
+            ?: throw IllegalArgumentException("Expected list for seats")
+        val seats = seatsRaw.map { item ->
+            val sm = item as? Map<*, *> ?: throw IllegalArgumentException("Invalid seat object")
+            val lastPlayedTypeName = optionalString(sm, "lastPlayedType")
+            SavedSeatSnapshot(
+                seat = parseEnumSafe<Seat>(requireString(sm, "seat")),
+                name = requireString(sm, "name"),
+                role = parseEnumSafe<Role>(requireString(sm, "role")),
+                cardIds = parseIntList(sm, "cardIds"),
+                lastPlayedCardIds = parseIntList(sm, "lastPlayedCardIds"),
+                lastPlayedType = lastPlayedTypeName?.let { parseEnumSafe<HandType>(it) },
+                lastPlayedMainRank = optionalInt(sm, "lastPlayedMainRank"),
+                lastPlayedSeqLen = requireInt(sm, "lastPlayedSeqLen"),
+                statusBubble = optionalString(sm, "statusBubble"),
+                doubleMultiplier = requireInt(sm, "doubleMultiplier"),
+                beans = requireInt(sm, "beans"),
+                isAlarming = requireBoolean(sm, "isAlarming")
+            )
+        }
+
+        val doubledRaw = map["doubledSeats"] as? List<*>
+            ?: throw IllegalArgumentException("Expected list for doubledSeats")
+        val doubledSeats = LinkedHashSet<Seat>()
+        for (item in doubledRaw) {
+            val name = item as? String ?: throw IllegalArgumentException("Invalid doubled seat")
+            doubledSeats.add(parseEnumSafe<Seat>(name))
+        }
+
+        val lastTableTypeName = optionalString(map, "lastTablePlayType")
+        val landlordSeatName = optionalString(map, "landlordSeat")
+        val highestBidderName = optionalString(map, "highestBidder")
+        val lastTableSeatName = optionalString(map, "lastTablePlaySeat")
+
+        return SavedMatchSnapshot(
+            savedAtMs = requireLong(map, "savedAtMs"),
+            roomTierId = requireString(map, "roomTierId"),
+            phase = parseEnumSafe<GamePhase>(requireString(map, "phase")),
+            seats = seats,
+            bottomCardIds = parseIntList(map, "bottomCardIds"),
+            bottomCardsRevealed = requireBoolean(map, "bottomCardsRevealed"),
+            currentTurn = parseEnumSafe<Seat>(requireString(map, "currentTurn")),
+            landlordSeat = landlordSeatName?.let { parseEnumSafe<Seat>(it) },
+            startingBidder = parseEnumSafe<Seat>(requireString(map, "startingBidder")),
+            redealCount = requireInt(map, "redealCount"),
+            highestBid = requireInt(map, "highestBid"),
+            highestBidder = highestBidderName?.let { parseEnumSafe<Seat>(it) },
+            bidCount = requireInt(map, "bidCount"),
+            doubledSeats = doubledSeats,
+            lastTablePlayCardIds = parseIntList(map, "lastTablePlayCardIds"),
+            lastTablePlayType = lastTableTypeName?.let { parseEnumSafe<HandType>(it) },
+            lastTablePlayMainRank = optionalInt(map, "lastTablePlayMainRank"),
+            lastTablePlaySeqLen = requireInt(map, "lastTablePlaySeqLen"),
+            lastTablePlaySeat = lastTableSeatName?.let { parseEnumSafe<Seat>(it) },
+            bombCount = requireInt(map, "bombCount"),
+            landlordPlayCount = requireInt(map, "landlordPlayCount"),
+            farmerPlayCount = requireInt(map, "farmerPlayCount"),
+            playedHistoryIds = parseIntList(map, "playedHistoryIds"),
+            cardCounterVisible = requireBoolean(map, "cardCounterVisible")
+        )
+    }
+
+    private fun appendIntList(sb: StringBuilder, list: List<Int>) {
+        sb.append('[')
+        list.forEachIndexed { idx, value ->
+            if (idx > 0) sb.append(',')
+            sb.append(value)
+        }
+        sb.append(']')
+    }
+
+    private fun parseIntList(map: Map<*, *>, key: String): List<Int> {
+        val raw = map[key] as? List<*> ?: throw IllegalArgumentException("Expected list for $key")
+        return raw.map { item ->
+            val value = item as? Long ?: throw IllegalArgumentException("Expected int in $key")
+            if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
+                throw IllegalArgumentException("Int overflow in $key")
+            }
+            value.toInt()
+        }
+    }
+
+    private fun optionalString(map: Map<*, *>, key: String): String? {
+        val value = map[key] ?: return null
+        return value as? String ?: throw IllegalArgumentException("Expected string or null for $key")
+    }
+
+    private fun optionalInt(map: Map<*, *>, key: String): Int? {
+        val value = map[key] ?: return null
+        val longVal = value as? Long ?: throw IllegalArgumentException("Expected int or null for $key")
+        if (longVal < Int.MIN_VALUE || longVal > Int.MAX_VALUE) {
+            throw IllegalArgumentException("Int overflow for $key")
+        }
+        return longVal.toInt()
+    }
+
+    private inline fun <reified T : Enum<T>> parseEnumSafe(name: String): T =
+        try {
+            enumValueOf<T>(name)
+        } catch (_: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid enum value '$name' for ${T::class.simpleName}")
+        }
+
+    private fun appendNullableStringField(sb: StringBuilder, key: String, value: String?) {
+        appendJsonString(sb, key)
+        sb.append(':')
+        if (value == null) sb.append("null") else appendJsonString(sb, value)
+    }
+
+    private fun appendNullableLongField(sb: StringBuilder, key: String, value: Long?) {
+        appendJsonString(sb, key)
+        sb.append(':')
+        if (value == null) sb.append("null") else sb.append(value)
+    }
 
     private fun requireString(map: Map<*, *>, key: String): String =
         map[key] as? String ?: throw IllegalArgumentException("Expected string for $key")

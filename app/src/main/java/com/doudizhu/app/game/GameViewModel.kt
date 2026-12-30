@@ -10,6 +10,9 @@ import com.doudizhu.app.audio.SoundEffects
 import com.doudizhu.app.data.BackupCodec
 import com.doudizhu.app.data.BackupParseResult
 import com.doudizhu.app.data.GameSettings
+import com.doudizhu.app.data.SavedMatchSnapshot
+import com.doudizhu.app.data.SavedMatchValidator
+import com.doudizhu.app.data.SavedSeatSnapshot
 import com.doudizhu.app.data.StatsRepository
 import com.doudizhu.app.lan.LanClientSession
 import com.doudizhu.app.lan.LanConstants
@@ -78,6 +81,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val history = statsRepository.loadMatchHistory()
         val backupMetadata = statsRepository.loadBackupMetadata()
         val nickname = statsRepository.loadPlayerNickname()
+        val savedMatch = statsRepository.loadSavedMatch()
         soundEffects.enabled = settings.soundEnabled
         val room = RoomTier.fromId(settings.selectedRoomId)
         return GameUiState(
@@ -90,6 +94,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             settings = settings,
             matchHistory = history,
             backupMetadata = backupMetadata,
+            savedMatch = savedMatch,
             lan = LanUiState(playerNickname = nickname)
         )
     }
@@ -98,6 +103,43 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val newSettings = _uiState.value.settings.copy(selectedRoomId = tier.id)
         statsRepository.saveSettings(newSettings)
         _uiState.update { it.copy(roomTier = tier, settings = newSettings) }
+    }
+
+    fun requestStartNewMatch(tier: RoomTier = _uiState.value.roomTier) {
+        val state = _uiState.value
+        if (state.lan.mode != LanMode.NONE) {
+            startNewMatch(tier)
+            return
+        }
+        if (state.screen == Screen.HOME && state.savedMatch != null) {
+            _uiState.update {
+                it.copy(
+                    roomTier = tier,
+                    savedMatchPrompt = SavedMatchPrompt.OVERWRITE_FOR_NEW_GAME
+                )
+            }
+            return
+        }
+        startNewMatch(tier)
+    }
+
+    fun confirmOverwriteAndStartNewMatch() {
+        val tier = _uiState.value.roomTier
+        _uiState.update { it.copy(savedMatchPrompt = SavedMatchPrompt.NONE) }
+        startNewMatch(tier)
+    }
+
+    fun requestDiscardSavedMatch() {
+        if (_uiState.value.savedMatch == null) return
+        _uiState.update { it.copy(savedMatchPrompt = SavedMatchPrompt.DISCARD_ONLY) }
+    }
+
+    fun confirmDiscardSavedMatch() {
+        clearSavedMatchState()
+    }
+
+    fun dismissSavedMatchPrompt() {
+        _uiState.update { it.copy(savedMatchPrompt = SavedMatchPrompt.NONE) }
     }
 
     fun startNewMatch(tier: RoomTier = _uiState.value.roomTier) {
@@ -158,10 +200,246 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 cardCounterVisible = settings.showCardCounterByDefault || it.cardCounterVisible,
                 autoPlayEnabled = false,
                 settlement = null,
-                showExitDialog = false
+                showExitDialog = false,
+                savedMatchPrompt = SavedMatchPrompt.NONE
             )
         }
+        persistActiveMatchIfNeeded()
         scheduleNextTurn()
+    }
+
+    fun saveAndExitToHome() {
+        if (_uiState.value.lan.mode != LanMode.NONE) {
+            leaveLanRoom(backToLobbyBrowser = false)
+            return
+        }
+        turnJob?.cancel()
+        effectJob?.cancel()
+        persistActiveMatchIfNeeded(normalizeCompletedDoubling = true)
+        _uiState.update {
+            it.copy(
+                screen = Screen.HOME,
+                phase = GamePhase.IDLE,
+                activeEffect = null,
+                settlement = null,
+                showExitDialog = false,
+                autoPlayEnabled = false,
+                savedMatchPrompt = SavedMatchPrompt.NONE
+            )
+        }
+    }
+
+    fun abandonAndExitToHome() {
+        if (_uiState.value.lan.mode != LanMode.NONE) {
+            leaveLanRoom(backToLobbyBrowser = false)
+            return
+        }
+        turnJob?.cancel()
+        effectJob?.cancel()
+        clearSavedMatchState()
+        _uiState.update {
+            it.copy(
+                screen = Screen.HOME,
+                phase = GamePhase.IDLE,
+                activeEffect = null,
+                settlement = null,
+                showExitDialog = false,
+                autoPlayEnabled = false
+            )
+        }
+    }
+
+    fun resumeSavedMatch() {
+        if (_uiState.value.lan.mode != LanMode.NONE) return
+        val raw = _uiState.value.savedMatch ?: statsRepository.loadSavedMatch() ?: return
+        val saved = SavedMatchValidator.sanitize(raw) ?: run {
+            clearSavedMatchState()
+            return
+        }
+
+        turnJob?.cancel()
+        effectJob?.cancel()
+
+        val currentHumanBeans = _uiState.value.playerStats.beans
+        val restoredSeats = LinkedHashMap<Seat, SeatState>(3)
+        for (seatSnap in saved.seats) {
+            val resolvedCards = seatSnap.cardIds.mapNotNull { deckById[it] }.sorted()
+            val playedHand = if (seatSnap.lastPlayedCardIds.isNotEmpty() &&
+                seatSnap.lastPlayedType != null &&
+                seatSnap.lastPlayedMainRank != null
+            ) {
+                PlayedHand(
+                    type = seatSnap.lastPlayedType,
+                    mainRank = Rank.fromValue(seatSnap.lastPlayedMainRank),
+                    cards = seatSnap.lastPlayedCardIds.mapNotNull { deckById[it] }.sorted(),
+                    sequenceLength = seatSnap.lastPlayedSeqLen
+                )
+            } else {
+                null
+            }
+            restoredSeats[seatSnap.seat] = SeatState(
+                seat = seatSnap.seat,
+                name = seatSnap.name,
+                role = seatSnap.role,
+                cards = resolvedCards,
+                lastPlayedHand = playedHand,
+                statusBubble = seatSnap.statusBubble,
+                doubleMultiplier = seatSnap.doubleMultiplier,
+                beans = if (seatSnap.seat == Seat.BOTTOM) currentHumanBeans else seatSnap.beans,
+                isAlarming = seatSnap.isAlarming
+            )
+        }
+
+        val bottomCards = saved.bottomCardIds.mapNotNull { deckById[it] }.sorted()
+        val playedHistory = saved.playedHistoryIds.mapNotNull { deckById[it] }
+        val lastTablePlay = if (saved.lastTablePlayCardIds.isNotEmpty() &&
+            saved.lastTablePlayType != null &&
+            saved.lastTablePlayMainRank != null
+        ) {
+            PlayedHand(
+                type = saved.lastTablePlayType,
+                mainRank = Rank.fromValue(saved.lastTablePlayMainRank),
+                cards = saved.lastTablePlayCardIds.mapNotNull { deckById[it] }.sorted(),
+                sequenceLength = saved.lastTablePlaySeqLen
+            )
+        } else {
+            null
+        }
+        val roomTier = RoomTier.fromId(saved.roomTierId)
+
+        redealCount = saved.redealCount
+        startingBidder = saved.startingBidder
+        hintIndex = 0
+        lastHintSignature = null
+
+        _uiState.update {
+            it.copy(
+                screen = Screen.TABLE,
+                roomTier = roomTier,
+                phase = saved.phase,
+                seats = restoredSeats,
+                bottomCards = bottomCards,
+                bottomCardsRevealed = saved.bottomCardsRevealed,
+                currentTurn = saved.currentTurn,
+                landlordSeat = saved.landlordSeat,
+                highestBid = saved.highestBid,
+                highestBidder = saved.highestBidder,
+                bidCount = saved.bidCount,
+                doubledSeats = saved.doubledSeats,
+                lastTablePlay = lastTablePlay,
+                lastTablePlaySeat = saved.lastTablePlaySeat,
+                selectedCardIds = emptySet(),
+                selectionEvaluation = null,
+                canPlaySelected = false,
+                canBeatTable = true,
+                bombCount = saved.bombCount,
+                landlordPlayCount = saved.landlordPlayCount,
+                farmerPlayCount = saved.farmerPlayCount,
+                playedHistory = playedHistory,
+                cardCounterVisible = saved.cardCounterVisible || it.settings.showCardCounterByDefault,
+                autoPlayEnabled = false,
+                settlement = null,
+                showExitDialog = false,
+                savedMatch = saved,
+                savedMatchPrompt = SavedMatchPrompt.NONE
+            )
+        }
+
+        showEffect("已恢复残局", "${roomTier.title} · ${saved.phaseLabel}", EffectStyle.INFO)
+
+        when (saved.phase) {
+            GamePhase.BIDDING -> scheduleNextTurn()
+            GamePhase.DOUBLING -> schedulePendingAiDoubles()
+            GamePhase.PLAYING -> onTurnStarted(saved.currentTurn)
+            else -> Unit
+        }
+    }
+
+    fun persistActiveMatchIfNeeded(normalizeCompletedDoubling: Boolean = false) {
+        val snapshot = buildSavedMatchSnapshot(_uiState.value, normalizeCompletedDoubling) ?: return
+        statsRepository.saveSavedMatch(snapshot)
+        _uiState.update { it.copy(savedMatch = snapshot) }
+    }
+
+    private fun clearSavedMatchState() {
+        statsRepository.clearSavedMatch()
+        _uiState.update {
+            it.copy(
+                savedMatch = null,
+                savedMatchPrompt = SavedMatchPrompt.NONE
+            )
+        }
+    }
+
+    private fun buildSavedMatchSnapshot(
+        state: GameUiState,
+        normalizeCompletedDoubling: Boolean
+    ): SavedMatchSnapshot? {
+        if (state.lan.mode != LanMode.NONE || state.screen != Screen.TABLE) return null
+        val isCompletedDoubling = state.phase == GamePhase.DOUBLING && state.doubledSeats.size >= 3
+        if (state.phase == GamePhase.BIDDING && state.bidCount >= 3) return null
+        if (isCompletedDoubling && !normalizeCompletedDoubling) return null
+        if (state.phase == GamePhase.PLAYING && state.seats.values.any { it.cards.isEmpty() }) return null
+        if (state.phase != GamePhase.BIDDING &&
+            state.phase != GamePhase.DOUBLING &&
+            state.phase != GamePhase.PLAYING
+        ) {
+            return null
+        }
+
+        val targetPhase = if (isCompletedDoubling) GamePhase.PLAYING else state.phase
+        val targetTurn = if (isCompletedDoubling) {
+            state.landlordSeat ?: Seat.BOTTOM
+        } else {
+            state.currentTurn
+        }
+        val seatSnaps = listOf(Seat.BOTTOM, Seat.LEFT, Seat.RIGHT).map { seat ->
+            val st = state.seats.getValue(seat)
+            val played = if (isCompletedDoubling) null else st.lastPlayedHand
+            SavedSeatSnapshot(
+                seat = seat,
+                name = st.name,
+                role = st.role,
+                cardIds = st.cards.map { it.id },
+                lastPlayedCardIds = played?.cards?.map { it.id } ?: emptyList(),
+                lastPlayedType = played?.type,
+                lastPlayedMainRank = played?.mainRank?.value,
+                lastPlayedSeqLen = played?.sequenceLength ?: 1,
+                statusBubble = if (isCompletedDoubling) null else st.statusBubble,
+                doubleMultiplier = st.doubleMultiplier,
+                beans = st.beans,
+                isAlarming = st.isAlarming
+            )
+        }
+
+        val lastTable = if (isCompletedDoubling) null else state.lastTablePlay
+        val rawSnapshot = SavedMatchSnapshot(
+            savedAtMs = System.currentTimeMillis(),
+            roomTierId = state.roomTier.id,
+            phase = targetPhase,
+            seats = seatSnaps,
+            bottomCardIds = state.bottomCards.map { it.id },
+            bottomCardsRevealed = state.bottomCardsRevealed,
+            currentTurn = targetTurn,
+            landlordSeat = state.landlordSeat,
+            startingBidder = startingBidder,
+            redealCount = redealCount,
+            highestBid = state.highestBid,
+            highestBidder = state.highestBidder,
+            bidCount = state.bidCount,
+            doubledSeats = state.doubledSeats,
+            lastTablePlayCardIds = lastTable?.cards?.map { it.id } ?: emptyList(),
+            lastTablePlayType = lastTable?.type,
+            lastTablePlayMainRank = lastTable?.mainRank?.value,
+            lastTablePlaySeqLen = lastTable?.sequenceLength ?: 1,
+            lastTablePlaySeat = if (isCompletedDoubling) null else state.lastTablePlaySeat,
+            bombCount = state.bombCount,
+            landlordPlayCount = state.landlordPlayCount,
+            farmerPlayCount = state.farmerPlayCount,
+            playedHistoryIds = state.playedHistory.map { it.id },
+            cardCounterVisible = state.cardCounterVisible
+        )
+        return SavedMatchValidator.sanitize(rawSnapshot)
     }
 
     fun exitToHome() {
@@ -245,6 +523,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _uiState.update { it.copy(currentTurn = seat.next()) }
+        persistActiveMatchIfNeeded()
         scheduleNextTurn()
     }
 
@@ -285,12 +564,35 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         recomputeHumanSelection(stateAfterRoles.selectedCardIds)
+        persistActiveMatchIfNeeded()
+        schedulePendingAiDoubles()
+    }
+
+    private fun schedulePendingAiDoubles() {
+        turnJob?.cancel()
+        val initial = _uiState.value
+        if (initial.phase != GamePhase.DOUBLING) return
+        if (initial.doubledSeats.size >= 3) {
+            val clearedSeats = initial.seats.mapValues { (_, s) -> s.copy(statusBubble = null) }
+            val landlord = initial.landlordSeat ?: Seat.BOTTOM
+            _uiState.update {
+                it.copy(
+                    phase = GamePhase.PLAYING,
+                    seats = clearedSeats,
+                    currentTurn = landlord,
+                    lastTablePlay = null,
+                    lastTablePlaySeat = null
+                )
+            }
+            onTurnStarted(landlord)
+            return
+        }
 
         // Schedule AI doubling decisions cleanly
-        turnJob?.cancel()
         turnJob = viewModelScope.launch {
             val delayStep = if (_uiState.value.settings.fastAiSpeed) 250L else 420L
             for (aiSeat in listOf(Seat.LEFT, Seat.RIGHT)) {
+                if (aiSeat in _uiState.value.doubledSeats) continue
                 delay(delayStep)
                 val current = _uiState.value
                 if (current.phase != GamePhase.DOUBLING) return@launch
@@ -377,6 +679,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 onTurnStarted(landlord)
             }
+        } else {
+            persistActiveMatchIfNeeded()
         }
     }
 
@@ -518,6 +822,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         recomputeHumanSelection(_uiState.value.selectedCardIds)
+        if (_uiState.value.lan.mode == LanMode.NONE) {
+            persistActiveMatchIfNeeded()
+        }
         scheduleNextTurn()
     }
 
@@ -715,6 +1022,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     autoPlayEnabled = false
                 )
             }
+            clearSavedMatchState()
             syncAutoBackupIfEnabled()
             return
         }
@@ -757,6 +1065,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleCardCounter() {
         _uiState.update { it.copy(cardCounterVisible = !it.cardCounterVisible) }
+        val state = _uiState.value
+        if (state.lan.mode == LanMode.NONE && state.screen == Screen.TABLE) {
+            persistActiveMatchIfNeeded()
+        }
     }
 
     fun toggleAutoPlay() {
@@ -811,7 +1123,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 playerStats = fresh,
                 matchHistory = emptyList(),
-                seats = updatedSeats
+                seats = updatedSeats,
+                savedMatch = null,
+                savedMatchPrompt = SavedMatchPrompt.NONE
             )
         }
     }
@@ -965,6 +1279,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val updatedSeats = state.seats.toMutableMap()
             updatedSeats[Seat.BOTTOM] = updatedSeats.getValue(Seat.BOTTOM).copy(beans = restored.stats.beans)
+            val savedSuffix = if (restored.savedMatch != null) "，含1局未完成残局" else ""
             state.copy(
                 playerStats = restored.stats,
                 settings = restored.settings,
@@ -972,9 +1287,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 roomTier = room,
                 seats = updatedSeats,
                 cardCounterVisible = restored.settings.showCardCounterByDefault,
+                savedMatch = restored.savedMatch,
+                savedMatchPrompt = SavedMatchPrompt.NONE,
                 pendingImportSnapshot = null,
                 pendingImportSourceLabel = null,
-                backupFeedbackMessage = "恢复成功！已还原 ${restored.stats.beans} 欢乐豆、${restored.stats.totalGames} 局战绩与 ${restored.history.size} 条对战记录",
+                backupFeedbackMessage = "恢复成功！已还原 ${restored.stats.beans} 欢乐豆、${restored.stats.totalGames} 局战绩与 ${restored.history.size} 条对战记录$savedSuffix",
                 backupFeedbackIsError = false
             )
         }

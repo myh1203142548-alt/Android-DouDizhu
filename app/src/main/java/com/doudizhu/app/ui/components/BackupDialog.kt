@@ -56,6 +56,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.doudizhu.app.data.BackupMetadata
 import com.doudizhu.app.data.BackupSnapshot
 import com.doudizhu.app.data.PlayerStats
+import com.doudizhu.app.data.SavedMatchSnapshot
+import com.doudizhu.app.engine.RoomTier
 import com.doudizhu.app.ui.theme.TableColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -466,6 +468,7 @@ fun BackupDialog(
 fun ImportPreviewDialog(
     currentStats: PlayerStats,
     currentHistoryCount: Int,
+    currentSavedMatch: SavedMatchSnapshot? = null,
     snapshot: BackupSnapshot,
     sourceLabel: String,
     onConfirm: () -> Unit,
@@ -509,6 +512,7 @@ fun ImportPreviewDialog(
                         title = "当前本机数据",
                         stats = currentStats,
                         historyCount = currentHistoryCount,
+                        savedMatch = currentSavedMatch,
                         highlight = false,
                         modifier = Modifier.weight(1f)
                     )
@@ -516,6 +520,7 @@ fun ImportPreviewDialog(
                         title = "待恢复存档",
                         stats = snapshot.stats,
                         historyCount = snapshot.matchHistory.size,
+                        savedMatch = snapshot.savedMatch,
                         highlight = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -560,6 +565,7 @@ private fun SnapshotSummaryCard(
     title: String,
     stats: PlayerStats,
     historyCount: Int,
+    savedMatch: SavedMatchSnapshot?,
     highlight: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -590,6 +596,11 @@ private fun SnapshotSummaryCard(
         Text(
             text = "对战记录：$historyCount 条",
             color = TableColors.TextSecondary,
+            fontSize = 11.sp
+        )
+        Text(
+            text = "未完成残局：${if (savedMatch != null) "有（${RoomTier.fromId(savedMatch.roomTierId).title} · ${savedMatch.phaseLabel}）" else "无"}",
+            color = if (savedMatch != null) TableColors.GoldLight else TableColors.TextSecondary,
             fontSize = 11.sp
         )
     }

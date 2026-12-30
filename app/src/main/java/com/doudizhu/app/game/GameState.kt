@@ -5,6 +5,7 @@ import com.doudizhu.app.data.BackupSnapshot
 import com.doudizhu.app.data.GameSettings
 import com.doudizhu.app.data.MatchRecord
 import com.doudizhu.app.data.PlayerStats
+import com.doudizhu.app.data.SavedMatchSnapshot
 import com.doudizhu.app.engine.Card
 import com.doudizhu.app.engine.Deck
 import com.doudizhu.app.engine.PlayedHand
@@ -46,6 +47,12 @@ enum class GamePhase {
     DOUBLING,
     PLAYING,
     SETTLEMENT
+}
+
+enum class SavedMatchPrompt {
+    NONE,
+    OVERWRITE_FOR_NEW_GAME,
+    DISCARD_ONLY
 }
 
 enum class EffectStyle {
@@ -141,6 +148,8 @@ data class GameUiState(
     val pendingImportSourceLabel: String? = null,
     val backupFeedbackMessage: String? = null,
     val backupFeedbackIsError: Boolean = false,
+    val savedMatch: SavedMatchSnapshot? = null,
+    val savedMatchPrompt: SavedMatchPrompt = SavedMatchPrompt.NONE,
     val lan: LanUiState = LanUiState()
 ) {
     val humanSeat: SeatState

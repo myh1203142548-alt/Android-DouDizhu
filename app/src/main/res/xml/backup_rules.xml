@@ -2,4 +2,5 @@
 <full-backup-content>
     <include domain="sharedpref" path="doudizhu_offline_prefs.xml" />
     <include domain="file" path="match_history.json" />
+    <include domain="file" path="saved_match.json" />
 </full-backup-content>
